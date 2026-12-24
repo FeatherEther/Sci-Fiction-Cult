@@ -1,0 +1,220 @@
+# Connecting Claude to Google Cloud Storage: The Best Setup for "Claude Cloud Storage Heather"
+
+The simplest reliable setup for you is a private Cloud Storage bucket plus a local `~/Claude-Outputs` folder on your Linux Mint machine that is copied to the bucket automatically with Google's own `gcloud storage rsync` command. You don't need to write any code for it. Claude's direct "live" connections to Google Cloud work, but each one has a real catch today. Google's remote Cloud Storage MCP connector can only write text files. Claude Code can upload anything, but it is a terminal tool.
+
+## TL;DR
+
+- **Recommended:** create one private bucket in `us-central1` (Standard class, uniform bucket-level access, public access prevention, versioning on), install the gcloud CLI on Linux Mint, and sync a `~/Claude-Outputs` folder to it every 30 minutes with a one-line cron job. You save or download Claude's files into that folder and they reach Google Cloud on their own. For a few GB this should cost $0–$1/month.
+- **More automated alternative:** use Claude Code (the terminal CLI, or the Code tab in the new Claude Desktop Linux beta) logged in to gcloud. Claude can then run `gcloud storage cp` itself, or use Google's official `google-cloud-storage` plugin, and upload any file type straight to the bucket.
+- **Use with care:** Google's remote Cloud Storage MCP server (`https://storage.googleapis.com/storage/mcp`) can be added as a claude.ai custom connector with your own OAuth client. It writes text files only, up to 8 MiB each, and with a personal Gmail account you may have to reconnect weekly. If you mostly need a place to keep Claude's documents and don't need GCS specifically, Claude's built-in Google Drive connector is simpler.
+
+## Key Findings
+
+1. **Google now runs an official remote MCP server for Cloud Storage.** It turns on automatically when the Cloud Storage API is enabled. Its tools can create and delete buckets, list and read objects, read object metadata, delete objects, and write text content. Google's "Use the Cloud Storage MCP server" page states: "read operations support text and binary files (such as PDFs, images, audio files, and videos); write operations support only text files". The same page sets a "maximum of 8 MiB for read and write operations" and a "global endpoint only". That makes it fine for Markdown notes, code and CSVs, and useless for saving Claude-made images, DOCX, XLSX or PDF files.
+2. **Anyone can add it to claude.ai, but you supply the OAuth client.** Google's remote MCP servers don't support dynamic client registration. You create a "Web application" OAuth client in your project with the redirect URI `https://claude.ai/api/mcp/auth_callback` and paste its Client ID and secret into the connector's Advanced settings. Google's docs say this needs a Claude Pro, Max, Team or Enterprise plan.\[1\]\[2\] Anthropic's help center says custom connectors are available on every plan, with Free limited to one, so treat Free as untested.\[3\]
+3. **Claude Desktop is no longer Mac/Windows-only.** Anthropic shipped an official Linux beta on June 30, 2026, for Ubuntu 22.04+ and Debian 12+ (x64/arm64).\[4\]\[5\] It includes Chat, Cowork and Claude Code and installs from Anthropic's apt repository.\[6\] Linux Mint is Ubuntu-based but is not on the officially tested list. Computer Use, voice input and full Wayland hotkey support are missing from the beta.\[7\]
+4. **Claude's cloud sandbox is a poor route to GCS.** Code running in Claude's cloud sandbox only reaches the internet through an egress allowlist: off, package managers only, custom domains, or all domains.\[8\]\[9\] It would also need Google credentials inside the chat, which you should not paste there. GitHub issues #30112, #34690, #51400, #81208, #93562 and #93656 in anthropics/claude-code report custom domains and "All domains" not being applied. In #93562, a September 10–11, 2026 regression made every host outside a built-in list "get 403 on CONNECT" even with "All domains" selected.
+5. **For small personal use, GCS is effectively free.** Google's Free Program docs list "5 GB-months of regional storage (US regions only)", "5,000 Class A Operations per month", "50,000 Class B Operations per month" and "100 GB of outbound data transfer from North America". They add that these benefits "apply only to usage in the us-east1, us-west1, and us-central1 regions", and the tier still needs a billing account. Beyond that, Google's Cloud Storage pricing page lists Standard storage in Iowa (`us-central1`) at "$0.000027397 / 1 gibibyte hour", about $0.020/GiB-month. That rate applies "in the same way to live objects, noncurrent objects, and soft-deleted objects."
+
+## Details
+
+### 1. The storage target: your bucket
+
+**Settings to choose (and why):**
+
+| Setting | Choose | Why |
+| --- | --- | --- |
+| Name | `claude-outputs-heather-181673905596` | Bucket names are global. Adding your project number makes collisions unlikely. Names can't contain "google". |
+| Location type / location | Region → `us-central1` (Iowa) | One of the three Always Free regions. Multi-region `US` is billed and not covered by the free tier.\[10\] |
+| Storage class | Standard | No minimum storage duration or retrieval fees. Nearline, Coldline and Archive have both. |
+| Access control | Uniform bucket-level access | Access is controlled only by IAM, with no per-file ACLs. It can't be reversed after 90 days, which is fine for you.\[11\]\[12\] |
+| Public access | Enforce public access prevention | Stops anyone, including you by accident, from making files public.\[13\] |
+| Data protection | Object versioning ON + keep default soft delete (7 days) | Lets you recover overwritten or deleted files. |
+
+**Cost notes you should know:** soft delete is on by default with seven-day retention,\[14\] and soft-deleted bytes are billed at the normal storage rate until they expire.\[15\] Versioning keeps every older copy, and each one is billed. Add a lifecycle rule so old versions don't pile up (see Step 6 below). For a few GB of documents and images, expect $0 inside the free tier, and cents per month if you go over it.
+
+### 2. Every way Claude can reach GCS today
+
+**A. Google's remote Cloud Storage MCP server as a claude.ai custom connector (works in web, Desktop and mobile).**
+
+- Endpoint: `https://storage.googleapis.com/storage/mcp`, Streamable HTTP, OAuth 2.0 + IAM only. API keys are not accepted.
+- Setup: Google Auth Platform → Clients → Create client → **Web application**. Add `https://claude.ai` as an Authorized JavaScript origin and `https://claude.ai/api/mcp/auth_callback` as an Authorized redirect URI. Copy the secret; it is shown only once. In Claude: Customize → Connectors → Add custom connector, paste the URL, then enter the Client ID and secret under Advanced settings (on newer UIs, "Use your own OAuth client").\[3\]\[16\]\[17\]\[18\]
+- IAM: your account needs **MCP Tool User** (`roles/mcp.toolUser`) on the project, plus Storage Object Creator or Viewer (or Object User) for the bucket. Google doesn't say whether project Owner already includes `mcp.tools.call`, so grant MCP Tool User to yourself explicitly.
+- **Personal Gmail catch:** with no Workspace organization, your OAuth consent screen must be **External**. Add yourself as a test user. Google's OAuth docs say an External app in "Testing" status "is issued a refresh token expiring in 7 days", so expect to reconnect about weekly unless you publish the app.\[19\] Publishing may require Google verification for storage scopes. I could not confirm that requirement.
+- **Unverified:** which OAuth scope claude.ai requests for this server (`devstorage.read_write` or `cloud-platform`), and whether Google's "Use this client for an AI-powered agent" checkbox is needed for Cloud servers. Google requires it for its Workspace MCP servers.\[20\]\[21\] Ticking it does no harm.
+- Verdict: good for asking Claude in claude.ai "what's in my bucket?" or "save this summary as notes/2026-12-12.md". **Not** a way to store images, PDFs or Office files.
+
+**B. Claude Code + gcloud CLI (Linux Mint, officially supported).** Claude Code runs on your machine with your gcloud login. When you say "upload report.pdf to my bucket", it runs `gcloud storage cp report.pdf gs://BUCKET/...`. Any file type and size works. Google's Cloud Storage docs list Claude Code as a supported client.\[22\] Claude Code can also install Google's official plugin from the built-in marketplace: `claude plugin install google-cloud-storage@claude-plugins-official --config cloud_storage_project=claude-cloud-storage-heather`.\[23\]\[24\] The plugin bundles six GCS skills and a local MCP Toolbox server.\[25\] Unlike the remote server, that local server has `upload_object`, `download_object` and copy/move tools.\[26\]
+
+**C. Local MCP servers in Claude Desktop (now possible on Linux, beta).** Google's open-source `@google-cloud/storage-mcp` (googleapis/gcloud-mcp repo, latest release v0.6.0) and `@google-cloud/gcloud-mcp` run locally through `npx` with your gcloud credentials.\[27\]\[28\] The repo itself says it is "not an officially supported Google product".\[29\] Desktop local servers need Node.js and a hand-edited JSON config file, so this is not the path for you.
+
+**D. Mount the bucket as a folder (Cloud Storage FUSE `gcsfuse`, or `rclone mount`).** Files written into the mounted folder go straight into the bucket. It works on Debian/Ubuntu-family Linux,\[30\] but it isn't a true local disk. Files upload when closed, renames are expensive, and desktop apps that save often or use temp files can behave oddly. One Mint-specific trap: Google's gcsfuse install line uses `lsb_release -c -s`, which returns Mint's codename (e.g. "wilma") rather than Ubuntu's, so the repository URL breaks.\[31\]\[32\] You must substitute the Ubuntu codename (e.g. `noble`). I'd keep mounting as an optional extra, not the main path.
+
+**E. Sync a local folder on a schedule (`gcloud storage rsync` or `rclone`).** This is the most robust option. Claude writes or you download into a normal local folder, and a cron job copies new and changed files to the bucket. If the network is down, the next run catches up. rclone works too (`type = google cloud storage`, `env_auth = true`, `bucket_policy_only = true`, required with uniform access), but it adds a second tool and config file you don't need.\[11\]\[33\]
+
+**F. Claude's built-in Google Drive connector (the simplest alternative).** Claude can search and read your Drive, create folders, upload files and "save Claude-generated files directly to your Drive".\[34\] Saving generated files requires code execution and file creation to be enabled.\[35\] Claude can only change files it created,\[36\] and Anthropic announced the write actions for paid plans.\[34\] **Drive vs. GCS:** Drive is a document workspace. It uses your Google account quota, has Docs/Sheets editing, previews, and easy sharing by email link, and Claude writes to it natively. GCS is object storage. It is billed per GB, permissioned with IAM, versioned, scriptable and good for archives and automation, but it has no document editing and a much clunkier sharing UI. If your peer just needs to open what Claude made, Drive is easier. If you want a controlled, versioned archive that tools and agents can use, choose GCS.
+
+**G. Claude's cloud sandbox calling Google APIs directly.** Not recommended. The sandbox's network allowlist can be set to "All domains" on Pro/Max,\[37\] but you would need a token or key inside the chat. GitHub issues #30112, #34690, #51400, #81208, #93562 and #93656 in anthropics/claude-code also report the allowlist not being applied, including a September 10–11, 2026 regression (#93562) in which hosts outside a built-in list got "403 on CONNECT" even with "All domains" selected. Connectors (route A) don't go through the sandbox. They run from Anthropic's cloud, so egress settings don't apply to them.\[38\]\[39\]\[40\]
+
+**H. Claude in Chrome clicking through the Cloud console.** Technically possible, and slow and fragile. Use it to help you navigate console screens, not as a storage pipeline.
+
+### 3. Authentication and security
+
+- **Use your own OAuth user login, not service-account JSON keys.** `gcloud auth login` (for gcloud) and `gcloud auth application-default login` (for gcsfuse, rclone and local MCP tools) store refreshable credentials under `~/.config/gcloud/`. Google treats downloadable service-account keys as a major risk: organizations created on or after May 3, 2024 block key creation by default (`iam.managed.disableServiceAccountKeyCreation`).\[41\] A personal Gmail project has no organization, so nothing stops you creating one. Don't.
+- **If you later want an unattended robot identity,** create a service account with only Storage Object User on the one bucket and use `--impersonate-service-account` instead of a key file.
+- **Least privilege:** grant roles on the bucket, not the project. Storage Object User (`roles/storage.objectUser`) can read, write and delete objects.\[42\]\[43\] Storage Object Creator can only add. Storage Object Viewer can only read.
+- **Credential hygiene:** never put `~/.config/gcloud` inside the synced folder, never paste tokens into a Claude chat, and revoke with `gcloud auth revoke` / `gcloud auth application-default revoke` if a laptop is lost.
+- **Budgets alert, they don't cap.** A budget sends emails at thresholds such as 50%, 90% and 100%. Google's Cloud Billing docs say: "Setting an alerts-only budget doesn't automatically cap Google Cloud... usage or spending." Google also warns that cost reporting for some services can be delayed "up to a few days". The separate "spend cap budgets" in the current docs apply only "if supported for your service".
+
+### 4. Your step-by-step setup (recommended path)
+
+**Step 1 — Link billing (console).** In the console with project `claude-cloud-storage-heather` selected: ☰ → **Billing** → link or create a billing account. New customers get $300 in trial credits.\[44\] The Always Free tier still needs billing enabled.\[45\]
+
+**Step 2 — Budget alert (console).** ☰ → **Billing** → **Budgets & alerts** → **Create budget**. Name it `claude-storage`, set Scope to project `claude-cloud-storage-heather`, Amount $5, keep the thresholds at 50/90/100%, add a 100% forecasted threshold, and tick email alerts to billing admins → **Finish**.\[46\]\[47\]
+
+**Step 3 — Install the gcloud CLI on Linux Mint (Terminal, copy-paste one block at a time):**
+
+```
+sudo apt-get update
+sudo apt-get install -y apt-transport-https ca-certificates gnupg curl
+curl https://packages.cloud.google.com/apt/doc/apt-key.gpg | sudo gpg --dearmor -o /usr/share/keyrings/cloud.google.gpg
+echo "deb [signed-by=/usr/share/keyrings/cloud.google.gpg] https://packages.cloud.google.com/apt cloud-sdk main" | sudo tee -a /etc/apt/sources.list.d/google-cloud-sdk.list
+sudo apt-get update && sudo apt-get install -y google-cloud-cli
+```
+
+**Step 4 — Log in and point at your project:**
+
+```
+gcloud auth login
+gcloud config set project claude-cloud-storage-heather
+gcloud services enable storage.googleapis.com
+```
+
+A browser window opens for the login. The last command is harmless if the Cloud Storage API is already on.
+
+**Step 5 — Create the private bucket and turn on versioning:**
+
+```
+gcloud storage buckets create gs://claude-outputs-heather-181673905596 --location=us-central1 --default-storage-class=STANDARD --uniform-bucket-level-access --public-access-prevention
+gcloud storage buckets update gs://claude-outputs-heather-181673905596 --versioning
+```
+
+To do this in the console instead: ☰ → **Cloud Storage** → **Buckets** → **Create**, then choose the same name, Region `us-central1`, Standard, tick "Enforce public access prevention", choose **Uniform** access control, and under data protection tick **Object versioning** → **Create**.
+
+**Step 6 — Stop old versions piling up (console, no JSON needed).** Open the bucket → **Lifecycle** tab → **Add a rule** → Action: **Delete object** → Condition: **Number of newer versions = 3** (or "Days since becoming noncurrent = 30") → **Create**.
+
+**Step 7 — Make the outputs folder and test a sync:**
+
+```
+mkdir -p ~/Claude-Outputs
+echo "hello from Claude setup" > ~/Claude-Outputs/test.txt
+gcloud storage rsync ~/Claude-Outputs gs://claude-outputs-heather-181673905596/outputs --recursive
+gcloud storage ls gs://claude-outputs-heather-181673905596/outputs/
+```
+
+This sync only adds and updates files. It never deletes in the bucket, so a file you delete locally stays safe in the cloud.
+
+**Step 8 — Automate it (every 30 minutes).** Run `crontab -e`, choose the "nano" editor if asked, paste this single line at the bottom, then save (Ctrl+O, Enter, Ctrl+X):
+
+```
+*/30 * * * * /usr/bin/gcloud storage rsync "$HOME/Claude-Outputs" gs://claude-outputs-heather-181673905596/outputs --recursive >> "$HOME/claude-sync.log" 2>&1
+```
+
+To check it is working, look at `~/claude-sync.log` or the bucket in the console.
+
+**Step 9 — Get Claude's work into the folder.** In claude.ai, download artifacts and files into `~/Claude-Outputs` (set your browser to ask where to save, or save there by default). If you install the Claude Desktop Linux beta, point Cowork or the Code tab at `~/Claude-Outputs` as the working folder, so files Claude creates land there directly.
+
+**Step 10 — Give your peer access (bucket only).**
+
+```
+gcloud storage buckets add-iam-policy-binding gs://claude-outputs-heather-181673905596 --member=user:PEER_EMAIL@example.com --role=roles/storage.objectUser
+```
+
+\[48\]\[49\] Use `roles/storage.objectViewer` instead if they should only read. In the console: bucket → **Permissions** → **Grant access**. Send them the direct link `https://console.cloud.google.com/storage/browser/claude-outputs-heather-181673905596`. With bucket-only access they may not be able to browse to it from the project's bucket list, so the direct link is the reliable route.
+
+### 5. The more-automated alternative: Claude Code does the uploading
+
+1. Install Claude Code: `curl -fsSL https://claude.ai/install.sh | bash`. Alternatively, install the Claude Desktop Linux beta from Anthropic's apt repository (`sudo apt install claude-desktop` after adding the repo lines from Anthropic's "Claude Desktop on Linux (beta)" page) and use its Code tab.\[50\]\[51\]
+2. In a terminal: `cd ~/Claude-Outputs` then `claude`.
+3. Tell it, in plain English: "Whenever I ask you to save something, write it in this folder and then upload it with `gcloud storage cp` to gs://claude-outputs-heather-181673905596/outputs/."
+4. Optional: `claude plugin install google-cloud-storage@claude-plugins-official --config cloud_storage_project=claude-cloud-storage-heather` for Google's GCS skills (bucket security checks, lifecycle, gcsfuse help). The plugin's local server uses your login. If it asks for credentials, run `gcloud auth application-default login` once.
+
+### 6. Option comparison
+
+| Option | Ease of setup | Automation | Cost | Security | Linux Mint | claude.ai web | Claude Code |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Local folder + `gcloud storage rsync` cron (**recommended**) | Easy (copy-paste) | High once set | Free tier / cents | Strong (user OAuth, private bucket) | Yes | Indirect (download to folder) | Yes |
+| Claude Code + gcloud / official GCS plugin | Moderate | Highest (Claude uploads itself) | Same | Strong; Claude acts with your permissions | Yes (CLI official; Desktop beta) | No | Yes |
+| GCS remote MCP as claude.ai custom connector | Moderate–hard (OAuth client, consent screen) | Medium | Same | Good (IAM, audit logs); weekly re-auth likely | Browser-based, yes | Yes, text files ≤8 MiB only | Yes (via `claude mcp add`) |
+| gcsfuse / rclone mount | Moderate; Mint codename fix needed | High but fragile | Same (more operations) | Strong | Yes | Indirect | Yes |
+| Google Drive connector (not GCS) | Easiest | Medium (Claude saves directly) | Drive quota | Good | Yes | Yes (paid plans) | Partial |
+| Claude cloud sandbox → Google APIs | Hard, needs secrets in chat | Low | Same | Weak | n/a | Unreliable | n/a |
+
+## Recommendations
+
+1. **Do Steps 1–8 today.** That gives you a private, versioned, budget-alerted archive with almost no ongoing effort.
+2. **Add Claude Code (Section 5)** when you want Claude to file things in the bucket for you without you downloading first.
+3. **Try the claude.ai connector only for text workflows** (meeting notes, Markdown, code). Before relying on it, test whether the weekly token expiry and the text-only limit are acceptable.
+4. **If your peer mainly needs to read and edit documents, also turn on the Google Drive connector** and keep GCS as the archive of record.
+
+## Caveats
+
+- **Beta or preview:** Claude Desktop for Linux is beta and not officially tested on Mint.\[4\] The MCP protocol changed to a stateless version (2026-07-28), and client support may vary.
+- **Plan-dependent:** Google says Pro/Max/Team/Enterprise for its MCP servers in claude.ai.\[1\] Anthropic says Free gets one custom connector. Team and Enterprise need an Owner to add connectors.\[3\]
+- **Unverified:** which scope claude.ai requests from the GCS server; whether project Owner covers `mcp.tools.call`; whether Google's "personal mode" quick OAuth setup (documented for Workspace MCP servers) also works for Cloud Storage and avoids the 7-day expiry.
+- **Pricing figures:** the free-tier allowances come from Google's Free Program docs, which say they apply "only to usage in the us-east1, us-west1, and us-central1 regions". The Standard rate comes from Google's Cloud Storage pricing page: "$0.000027397 / 1 gibibyte hour" in Iowa (us-central1), about $0.020/GiB-month. Recheck both pages before relying on exact numbers, since prices can change.
+- **Don't use `--delete-unmatched-destination-objects`** with rsync unless you want local deletions to remove cloud copies.
+
+## Sources
+
+1. [Configure MCP in an AI application](https://docs.cloud.google.com/mcp/configure-mcp-ai-application?hl=vi)
+2. [Use the Cloud SQL remote MCP server | Cloud SQL for SQL Server | Google Cloud Documentation](https://docs.cloud.google.com/sql/docs/sqlserver/use-cloudsql-mcp)
+3. [Get started with custom connectors using remote MCP](https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp)
+4. [Claude Desktop for Linux: Anthropic Launches the Official Beta - Basic Tutorials](https://basic-tutorials.com/news/claude-desktop-for-linux-anthropic-launches-the-official-beta/)
+5. [Where to download Claude: official sources · SSD Nodes](https://www.ssdnodes.com/learn/where-to-download-claude)
+6. [Claude Desktop is now available on Linux](https://claude.com/changelog/claude-desktop-linux-beta)
+7. [Claude Desktop Is Now on Linux: What's in the Beta and What's Still Missing](https://theaicareerlab.com/blog/claude-desktop-linux-launch-2026)
+8. [Set up and manage the new unified Claude experience for your Enterprise organization](https://support.claude.com/en/articles/17444462-set-up-and-manage-the-new-unified-claude-experience-for-your-enterprise-organization)
+9. [Set up and manage the new unified Claude experience for your Team organization](https://support.claude.com/en/articles/18342806-set-up-and-manage-the-new-unified-claude-experience-for-your-team-organization)
+10. [Google Cloud Free Tier: Every Always-Free Limit, the $300 Trial and the $3.65 Catch (2026)](https://fastero.com/blog/google-cloud-free-tier)
+11. [Google Cloud Storage for server backups](https://vpssnaps.com/learn/storage/google-cloud-storage-backups)
+12. [Ensure that Cloud Storage bucket is not anonymously or publicly accessible](https://www.plerion.com/cloud-knowledge-base/gcp-cloud-storage-bucket-not-anonymously-or-publicly-accessible)
+13. [Cloud Storage: Object Storage](https://enterprisecampus.net/courses/google-cloud-platform/02-02-cloud-storage)
+14. [soft delete](https://docs.cloud.google.com/storage/docs/soft-delete)
+15. [Soft delete retention on high-churn Cloud Storage buckets](https://www.pointfive.co/efficiency-hub/inefficiencies/soft-delete-retention-on-high-churn-cloud-storage-buckets)
+16. [Claude MCP: How to Add a Custom Connector in 2026](https://www.usecarly.com/blog/claude-mcp/)
+17. [Configure the Gmail MCP server | Google for Developers](https://developers.google.com/workspace/gmail/api/guides/configure-mcp-server)
+18. [Configure the Google Classroom MCP server | Google for Developers](https://developers.google.com/workspace/classroom/guides/mcp/configure-mcp-server)
+19. [Using OAuth 2.0 to Access Google APIs | Authorization | Google for Developers](https://developers.google.com/identity/protocols/oauth2)
+20. [Configure the Google Workspace MCP servers | Google for Developers](https://developers.google.com/workspace/guides/configure-mcp-servers)
+21. [Connect to Google Cloud - Claude.ai Documentation](https://claude.com/docs/third-party/claude-desktop/connectors-google-cloud)
+22. [Use the Cloud Storage MCP server | Google Cloud Documentation](https://docs.cloud.google.com/storage/docs/use-cloud-storage-mcp)
+23. [Claude Code Google Cloud Storage: Remote MCP Setup Guide](https://fast.io/resources/claude-code-google-cloud-storage/)
+24. [GitHub - GoogleCloudPlatform/google-cloud-storage-plugin: Official Google Cloud Storage (GCS) agent skills — manage buckets and objects, transfer data, and configure MCP, IAM, security, lifecycle, gcsfuse, and Terraform from any coding agent. · GitHub](https://github.com/GoogleCloudPlatform/google-cloud-storage-plugin)
+25. [Google Cloud Storage Plugin for Claude Code: What It Installs](https://openskills.app/plugins/google-cloud-storage)
+26. [google-cloud-storage-plugin/skills/google-cloud-storage-basics/references/mcp-usage.md at main · GoogleCloudPlatform/google-cloud-storage-plugin · GitHub](https://github.com/GoogleCloudPlatform/google-cloud-storage-plugin/blob/main/skills/google-cloud-storage-basics/references/mcp-usage.md)
+27. [gcloud-mcp/packages/storage-mcp/README.md at main · googleapis/gcloud-mcp · GitHub](https://github.com/googleapis/gcloud-mcp/blob/main/packages/storage-mcp/README.md)
+28. [Releases · googleapis/gcloud-mcp · GitHub](https://github.com/googleapis/gcloud-mcp/releases)
+29. [GitHub - googleapis/gcloud-mcp: gcloud MCP server · GitHub](https://github.com/googleapis/gcloud-mcp)
+30. [skills/skills/cloud/google-cloud-storage-basics/references/gcsfuse.md at main · google/skills · GitHub](https://github.com/google/skills/blob/main/skills/cloud/google-cloud-storage-basics/references/gcsfuse.md)
+31. [Mounting a Google Cloud Storage bucket into CentOS/Debian, even behind a proxy](https://medium.com/gdgsrilanka/mounting-a-google-cloud-storage-bucket-into-centos-debian-even-behind-a-proxy-f4bf41af17d9)
+32. [Mounting Google Cloud Storage on Linux: An Expert Guide - Bomberbot](https://www.bomberbot.com/proxy/mounting-google-cloud-storage-on-linux-an-expert-guide/)
+33. [rclone: migrating from S3 to GCS or OCI — part 2](https://www.linuxpro.com.br/en/2026/09/rclone-migracao-do-s3-para-gcs-ou-oci-parte-2/)
+34. [How to Connect Claude to Google Drive, and What It Can Do](https://thedrive.ai/claude/google-drive)
+35. [Give Claude Access to Files: Uploads, Project Knowledge, Cowork, and What Comes After the Folder](https://www.inflectiv.ai/blog/give-claude-access-to-files-uploads-project-knowledge-cowork-and-what-comes-after-the-folder)
+36. [Can Claude Organize Your Google Drive?](https://thedrive.ai/blog/can-claude-organize-google-drive)
+37. [Fix: Claude Skill Can't Reach External APIs — Network Access Setup](https://sharable.link/blog/fix-claude-skill-network-access)
+38. [Use connectors to extend Claude's capabilities](https://support.claude.com/en/articles/11176164-use-connectors-to-extend-claude-s-capabilities)
+39. [Claude Allow Network Egress Settings](https://coworkstrategy.com/guides/claude-rollout/claude-team-admin/claude-team-network-egress-domain-allowlist/)
+40. [Claude code execution and network egress settings explained](https://safeguard.sh/resources/blog/claude-code-execution-network-egress-settings-explained)
+41. [Manage Google Cloud security baseline constraints | Resource Manager | Google Cloud Documentation](https://docs.cloud.google.com/resource-manager/docs/manage-baseline-constraints)
+42. [Configure access to a source: Cloud Storage | Storage Transfer Service | Google Cloud Documentation](https://cloud.google.com/storage-transfer/docs/source-cloud-storage)
+43. [Configure access to a sink: Cloud Storage | Storage Transfer Service | Google Cloud Documentation](https://docs.cloud.google.com/storage-transfer/docs/sink-cloud-storage)
+44. [Google Cloud Storage Pricing 2026](https://www.g2.com/products/google-cloud-storage/pricing)
+45. [Google Cloud Storage Free Tier 2026: Limits, Pricing & What Changed](https://agentdeals.dev/vendor/google-cloud-storage)
+46. [Google Cloud — Billing Budgets and Alerts](https://medium.com/google-cloud/google-cloud-billing-budgets-and-alerts-fc707ac1c2e4)
+47. [GCP Billing Budgets and Alerts: Setup, Thresholds, and Pub/Sub Automation](https://cloudwebschool.com/docs/gcp/cost-management/billing-budgets-and-alerts/)
+48. [gcloud storage buckets add-iam-policy-binding | Google Cloud SDK | Google Cloud Documentation](https://docs.cloud.google.com/sdk/gcloud/reference/storage/buckets/add-iam-policy-binding)
+49. [How to Set Up ACLs and IAM Permissions for Google Cloud Storage Buckets](https://oneuptime.com/blog/post/2026-02-17-how-to-set-up-acls-and-iam-permissions-for-google-cloud-storage-buckets/view)
+50. [Claude Desktop on Linux (beta) - Claude Code Docs](https://code.claude.com/docs/en/desktop-linux)
+51. [Claude on Linux: Desktop App and CLI · SSD Nodes](https://www.ssdnodes.com/learn/claude-on-linux-desktop-and-cli)
