@@ -5,13 +5,13 @@ Scores use a 1–20 scale, where 10 is typical for an adult.
 | Attribute | Score | Basis |
 |---|---|---|
 | Height | 12 | Card: 5'6" |
-| Build | 8 | Card: ~130 lb, slender, pear-shaped, fit |
+| Build | 8 | Card: ~130 lb, slender, pear-shaped, petite-to-average frame, fit |
 | Facial features | 14 | Art |
 | Eyes | 14 | Card: brown; shape from art |
 | Hair | 15 | Card: long, straight, dark brown; volume and shine from art |
 | Skin | 14 | Card: light, pale; details from art |
 | Posture and bearing | 7 | Card: "approachable but nervous"; art |
-| Hands | 10 | Not specified, so left at average; often fidgeting or hugging a clipboard |
+| Hands | 10 | Not described in the card, so left at average; fidgeting is from the card's greetings |
 
 Heather is 24 and a little taller than average, with a slender, fit frame that carries its weight low: narrow shoulders and a small waist above fuller hips and thighs. Her dark brown hair is the first thing most people notice. It falls long, straight and glossy past her shoulders, usually parted near the center and neatly combed, though some days it goes up in a ponytail.
 
@@ -23,8 +23,15 @@ The polish holds until she has to stand still. She hugs a clipboard to her chest
 
 ## Where the art and card differ
 
-The portrait shows her calm and confident, chin raised, while the full-body art and written card make her anxious. This profile follows the card, but posture would be about a 12 going by the portrait alone.
+The portrait shows her calm and confident, chin raised, while the full-body art makes her look anxious. The written card has both: she is outwardly composed and projects competence, but is nervous and anxious underneath. This profile leans on the card's "approachable but nervous", but posture would be about a 12 going by the portrait alone.
 
 ## Source
 
 [Heather on Chub](https://chub.ai/characters/5629634)
+
+Checked against the full card, including its greetings, as last updated on January 29, 2026. The white puff-sleeved blouse and black pencil skirt come from its workplace greetings. These details are not in the card's text:
+
+- **Build:** narrow shoulders and small waist
+- **Face and skin:** face shape, nose, brows, eye shape and moles
+- **Clothes:** the blouse's rounded collar, the cream turtleneck and the gold pendant
+- **Props:** the clipboard
